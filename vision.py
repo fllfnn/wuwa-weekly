@@ -2,15 +2,65 @@
 import base64
 import io
 import json
+import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unicodedata
-from urllib import request
+from urllib import error, request
 
 from weekly import ACTIONS, REWARDS, SCREENS, Pause
+
+
+API = "http://127.0.0.1:11434"
+local = request.build_opener(request.ProxyHandler({}))
+
+
+def start_ollama():
+    executable = shutil.which("ollama")
+    if not executable and sys.platform == "win32":
+        installed = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs/Ollama/ollama.exe"
+        if installed.is_file():
+            executable = str(installed)
+    if not executable:
+        raise Pause("无法连接本机 Ollama，也未找到 ollama 程序。请先安装并打开 Ollama。")
+    print("正在启动本机 Ollama，首次识别可能需要一些时间……", flush=True)
+    process = subprocess.Popen(
+        [executable, "serve"], env=dict(os.environ, OLLAMA_HOST="127.0.0.1:11434"),
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        try:
+            with local.open(API + "/api/version", timeout=1) as reply:
+                if json.load(reply).get("version"):
+                    return
+        except (OSError, ValueError):
+            pass
+        if process.poll() is not None and time.monotonic() + 3 < deadline:
+            deadline = time.monotonic() + 3
+        time.sleep(.25)
+    raise Pause("本机 Ollama 未能在 127.0.0.1:11434 启动。请在新的 PowerShell 窗口运行 ollama serve 查看原因。")
+
+
+def model_response(req, model):
+    for attempt in range(2):
+        try:
+            with local.open(req, timeout=180) as response:
+                return json.loads(json.load(response)["message"]["content"])
+        except error.HTTPError as exc:
+            if exc.code == 404:
+                raise Pause(f"本机 Ollama 找不到模型 {model}。请先运行 ollama pull {model}") from exc
+            details = exc.read(2048).decode(errors="replace")
+            raise Pause(f"Ollama 返回 HTTP {exc.code}：{details}") from exc
+        except error.URLError as exc:
+            if not isinstance(exc.reason, ConnectionRefusedError) or attempt:
+                raise Pause(f"无法连接本机 Ollama（{API}）：{exc.reason}") from exc
+            start_ollama()
 
 
 def enum(values):
@@ -58,10 +108,9 @@ def observe(image, model, context):
             "options": {"temperature": 0},
             "messages": [{"role": "user", "content": prompt,
                           "images": [base64.b64encode(buf.getvalue()).decode("ascii")]}]}
-    req = request.Request("http://127.0.0.1:11434/api/chat", data=json.dumps(body).encode(),
+    req = request.Request(API + "/api/chat", data=json.dumps(body).encode(),
                           headers={"Content-Type": "application/json"})
-    with request.build_opener(request.ProxyHandler({})).open(req, timeout=180) as response:
-        view = json.loads(json.load(response)["message"]["content"])
+    view = model_response(req, model)
     if not isinstance(view, dict) or not fields.keys() <= view.keys():
         raise Pause("模型返回的数据不完整。")
     if type(view["risk"]) is not bool or view["rewards"] not in REWARDS or view["action"] not in ACTIONS or view["screen"] not in SCREENS:

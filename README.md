@@ -13,7 +13,7 @@ py -m pip install -r requirements.txt
 ollama pull qwen2.5vl:3b
 ```
 
-打开 Ollama 应用，让本地服务保持运行。工具访问本机端口 11434。模型的速度和识别效果取决于硬件与画面清晰度。[Ollama 视觉输入说明](https://docs.ollama.com/capabilities/vision)
+工具访问本机端口 11434。若连接被拒绝，工具会尝试在后台启动已安装的 Ollama，并在服务就绪后重试。首次识别需要等待模型载入。[Ollama 视觉输入说明](https://docs.ollama.com/capabilities/vision)
 
 如系统已安装 Windows 简体中文 OCR，程序会额外读取界面文字，帮助识别数字和领奖状态。每次识别使用的临时图片会在读取后清理。
 
