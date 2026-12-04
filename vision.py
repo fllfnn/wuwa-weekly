@@ -18,6 +18,11 @@ from weekly import ACTIONS, REWARDS, SCREENS, Pause
 
 API = "http://127.0.0.1:11434"
 local = request.build_opener(request.ProxyHandler({}))
+cpu_models = set()
+
+
+class IncompleteReply(ValueError):
+    """The local server responded without a usable decision."""
 
 
 def start_ollama():
@@ -47,11 +52,37 @@ def start_ollama():
     raise Pause("本机 Ollama 未能在 127.0.0.1:11434 启动。请在新的 PowerShell 窗口运行 ollama serve 查看原因。")
 
 
-def model_response(req, model):
+def read_decision(response):
+    try:
+        packet = json.load(response)
+    except (ValueError, UnicodeError) as exc:
+        raise IncompleteReply("服务响应不是完整 JSON") from exc
+    if not isinstance(packet, dict):
+        raise IncompleteReply("服务响应缺少消息")
+    if packet.get("error"):
+        raise Pause(f"Ollama 推理失败：{packet['error']}")
+    if packet.get("done") is False or packet.get("done_reason") == "length":
+        raise IncompleteReply("模型未完成输出")
+    message = packet.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if not isinstance(content, str) or not content.strip():
+        raise IncompleteReply("模型返回了空内容")
+    content = content.strip()
+    fence = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", content, re.DOTALL | re.IGNORECASE)
+    try:
+        decision = json.loads(fence[1] if fence else content)
+    except ValueError as exc:
+        raise IncompleteReply("模型输出不是完整 JSON") from exc
+    if not isinstance(decision, dict):
+        raise IncompleteReply("模型输出缺少决策对象")
+    return decision
+
+
+def request_decision(req, model):
     for attempt in range(2):
         try:
             with local.open(req, timeout=180) as response:
-                return json.loads(json.load(response)["message"]["content"])
+                return read_decision(response)
         except error.HTTPError as exc:
             if exc.code == 404:
                 raise Pause(f"本机 Ollama 找不到模型 {model}。请先运行 ollama pull {model}") from exc
@@ -61,6 +92,23 @@ def model_response(req, model):
             if not isinstance(exc.reason, ConnectionRefusedError) or attempt:
                 raise Pause(f"无法连接本机 Ollama（{API}）：{exc.reason}") from exc
             start_ollama()
+
+
+def model_response(req, model):
+    if model not in cpu_models:
+        try:
+            return request_decision(req, model)
+        except IncompleteReply as exc:
+            print(f"Ollama：{exc}。正在用 CPU 重新识别同一画面……", flush=True)
+    body = json.loads(req.data)
+    body.setdefault("options", {}).update(num_gpu=0, num_predict=512)
+    fallback = request.Request(req.full_url, data=json.dumps(body).encode(), headers=req.headers)
+    try:
+        decision = request_decision(fallback, model)
+    except IncompleteReply as exc:
+        raise Pause(f"CPU 识别也未取得有效结果（{exc}）。本步已停止。") from exc
+    cpu_models.add(model)
+    return decision
 
 
 def enum(values):
