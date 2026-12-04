@@ -2,6 +2,12 @@
 import base64
 import io
 import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import unicodedata
 from urllib import request
 
 from weekly import ACTIONS, REWARDS, SCREENS, Pause
@@ -43,7 +49,11 @@ def observe(image, model, context):
     frame.thumbnail((1440, 900))
     buf = io.BytesIO()
     frame.save(buf, format="JPEG", quality=90)
-    prompt = f"{PROMPT}\n截图尺寸 {frame.width}×{frame.height}。{context}"
+    lines = screen_text(frame)
+    completed = explicit_completion(lines)
+    if completed:
+        return completed
+    prompt = f"{PROMPT}\n截图尺寸 {frame.width}×{frame.height}。{context}\n画面文字识别参考：\n{lines[:3000]}"
     body = {"model": model, "stream": False, "format": SCHEMA,
             "options": {"temperature": 0},
             "messages": [{"role": "user", "content": prompt,
@@ -62,3 +72,35 @@ def observe(image, model, context):
         view[x] = round(view[x] * image.width / frame.width)
         view[y] = round(view[y] * image.height / frame.height)
     return view
+
+
+def screen_text(frame):
+    if sys.platform != "win32":
+        return ""
+    with tempfile.TemporaryDirectory() as temp:
+        snapshot = Path(temp) / "frame.png"
+        frame.save(snapshot)
+        try:
+            result = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                 "-File", str(Path(__file__).with_name("read_text.ps1")), str(snapshot)],
+                capture_output=True, encoding="utf-8", errors="replace", timeout=15,
+                creationflags=subprocess.CREATE_NO_WINDOW)
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+    return result.stdout if result.returncode == 0 else ""
+
+
+def explicit_completion(lines):
+    """An explicit full progress count and an all-rewards label require no click."""
+    compact = re.sub(r"[^\S\n]+", "", unicodedata.normalize("NFKC", lines))
+    if "周度游历" not in compact or not re.search(r"(?:周度奖励|本周奖励|各档奖励)[:：]?全部已领取", compact):
+        return None
+    count = re.search(r"(?:本周游历值|周度游历值)[:：]?\s*(\d+)\s*/\s*(\d+)", compact)
+    if not count:
+        return None
+    points, cap = map(int, count.groups())
+    if points != cap or cap == 0:
+        return None
+    return dict(screen="weekly", action="inspect", risk=False, rewards="all_claimed",
+                points=points, cap=cap, evidence="OCR：周度奖励全部已领取", x=0, y=0, end_x=0, end_y=0)

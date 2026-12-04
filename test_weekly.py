@@ -1,6 +1,7 @@
 import unittest
 
 from weekly import Pause, Session
+from vision import explicit_completion
 
 
 def read(screen, action, points=-1, cap=-1, rewards="unknown", risk=False):
@@ -67,3 +68,10 @@ class WeeklyTests(unittest.TestCase):
         self.session.step(read("weekly", "enter_park", 2000, 6000, "locked"))
         with self.assertRaises(Pause):
             self.session.step(read("weekly", "enter_park", 0, 6000, "locked"))
+
+    def test_explicit_reward_label(self):
+        text = "周度游历\n本周游历值 6000 / 6000\n周度奖励：全部已领取"
+        self.assertEqual(explicit_completion(text)["rewards"], "all_claimed")
+        for wrong in (text.replace("6000 /", "5000 /"), text.replace("全部已领取", "领取"),
+                      text.replace("周度奖励", "上周奖励"), text.replace("周度游历", "先约电台")):
+            self.assertIsNone(explicit_completion(wrong))
