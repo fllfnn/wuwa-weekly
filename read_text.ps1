@@ -25,7 +25,13 @@ try {
     $decoder = Read-Operation ($decoderType::CreateAsync($stream)) $decoderType
     $bitmap = Read-Operation ($decoder.GetSoftwareBitmapAsync()) $bitmapType
     $result = Read-Operation ($engine.RecognizeAsync($bitmap)) $resultType
-    foreach ($line in $result.Lines) { $line.Text }
+    foreach ($line in $result.Lines) {
+        foreach ($word in $line.Words) {
+            $r = $word.BoundingRect
+            [PSCustomObject]@{t=$word.Text; x=[int]$r.X; y=[int]$r.Y; w=[int]$r.Width; h=[int]$r.Height} | ConvertTo-Json -Compress
+        }
+        Write-Output ''
+    }
 } finally {
     $stream.Dispose()
 }

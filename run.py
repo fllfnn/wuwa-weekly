@@ -134,13 +134,14 @@ def main():
             raise Pause("游戏已失焦或窗口位置发生变化。")
 
     state = Session()
+    park_memory = {}
     last = None
     repeats = 0
     for _ in range(1500):
         guard()
         frame = capture(window[1])
         context = "结算后正在返回周度总览。" if state.returning else "每局结束先返回周度总览。"
-        view = observe(frame, args.model, context)
+        view = observe(frame, args.model, context, park_memory)
         guard()
         print(f'{view["screen"]} / {view["action"]}  {view["evidence"]}', flush=True)
         if not args.run:

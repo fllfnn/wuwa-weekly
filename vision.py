@@ -13,6 +13,7 @@ import time
 import unicodedata
 from urllib import error, request
 
+from park import PARK_PROMPT, PARK_SCHEMA, choose_park, is_recruitment, read_free_cards
 from weekly import ACTIONS, REWARDS, SCREENS, Pause
 
 
@@ -101,7 +102,9 @@ def model_response(req, model):
         except IncompleteReply as exc:
             print(f"Ollama：{exc}。正在用 CPU 重新识别同一画面……", flush=True)
     body = json.loads(req.data)
-    body.setdefault("options", {}).update(num_gpu=0, num_predict=512)
+    options = body.setdefault("options", {})
+    options["num_gpu"] = 0
+    options.setdefault("num_predict", 512)
     fallback = request.Request(req.full_url, data=json.dumps(body).encode(), headers=req.headers)
     try:
         decision = request_decision(fallback, model)
@@ -134,35 +137,62 @@ weekly 页只要有可领取的档位就用 rewards=claimable,action=claim，点
 全部档位有领取标记且已满时 all_claimed/inspect；还有未解锁档且当前无待领取时 locked/enter_park，点幻梦游园·狂想入口。
 看不清领取状态用 unknown/pause。reward_popup 是刚领取周度奖励的物品展示，dismiss_reward 点关闭。
 park 包含狂想关卡入口、经营、招募、指挥、奇遇及阶段间选择；play 点下一步或选项，drag 仅用于游戏明确要求拖动。
-按当周环境优先满足当前阶段乐园券目标。优先招募能提高每日收入、可与现有声骸配合的声骸。
-有空位就部署，合理用局内技能和道具，完成准备后推进天数，完成阶段时继续经营。
+遇到免费声骸征聘、经营选择或每日结算页，填 park/play。具体候选由下一步经营读数比较。
 result 仅指整局已结束的最终结算（含失败），back_to_weekly 选择返回，勿直接开新局。
 若上下文标明正在返回，park 选界面里的返回按钮。等加载用 loading/wait。
 任何购买、星声、结晶波片、账号材料消耗、陌生弹窗或非目标玩法，risk=true 或 unknown/pause。
 evidence 用简短中文给出屏幕上支持判断的文字和按钮。禁止用历史读数替代当前画面。"""
 
 
-def observe(image, model, context):
+def ask_frame(model, encoded, prompt, schema, limit):
+    body = {"model": model, "stream": False, "format": schema,
+            "options": {"temperature": 0, "num_predict": limit},
+            "messages": [{"role": "user", "content": prompt,
+                          "images": [encoded]}]}
+    req = request.Request(API + "/api/chat", data=json.dumps(body).encode(),
+                          headers={"Content-Type": "application/json"})
+    return model_response(req, model)
+
+
+def observe(image, model, context, park_memory=None):
+    memory = {} if park_memory is None else park_memory
     frame = image.convert("RGB")
     frame.thumbnail((1440, 900))
     buf = io.BytesIO()
     frame.save(buf, format="JPEG", quality=90)
-    lines = screen_text(frame)
+    encoded = base64.b64encode(buf.getvalue()).decode("ascii")
+    rows = screen_rows(frame)
+    lines = "\n".join(s for s,x,y in rows)
     completed = explicit_completion(lines)
     if completed:
+        memory.clear()
         return completed
-    prompt = f"{PROMPT}\n截图尺寸 {frame.width}×{frame.height}。{context}\n画面文字识别参考：\n{lines[:3000]}"
-    body = {"model": model, "stream": False, "format": SCHEMA,
-            "options": {"temperature": 0},
-            "messages": [{"role": "user", "content": prompt,
-                          "images": [base64.b64encode(buf.getvalue()).decode("ascii")]}]}
-    req = request.Request(API + "/api/chat", data=json.dumps(body).encode(),
-                          headers={"Content-Type": "application/json"})
-    view = model_response(req, model)
+    caption = f"\n截图尺寸 {frame.width}×{frame.height}。{context}\n画面文字识别参考：\n{lines[:3000]}"
+    recruit_page = is_recruitment(rows)
+    cards = read_free_cards(rows) if recruit_page else None
+    if recruit_page:
+        view = dict(screen="park", action="play", risk=False, rewards="unknown",
+                    points=-1, cap=-1, evidence="", x=0, y=0, end_x=0, end_y=0)
+    else:
+        view = ask_frame(model, encoded, PROMPT + caption, SCHEMA, 512)
     if not isinstance(view, dict) or not fields.keys() <= view.keys():
         raise Pause("模型返回的数据不完整。")
     if type(view["risk"]) is not bool or view["rewards"] not in REWARDS or view["action"] not in ACTIONS or view["screen"] not in SCREENS:
         raise Pause("模型返回了未知状态。")
+    if view["screen"] == "park" and view["action"] in ("play", "drag") and not view["risk"]:
+        locations = "\n".join(f"{s} @({x},{y})" for s,x,y in rows)
+        park_caption = f"\n图像 {frame.width}×{frame.height}。{context}\n识别出的文字及中心像素：\n{locations[:3600]}"
+        data = cards or ask_frame(model, encoded, PARK_PROMPT + park_caption, PARK_SCHEMA, 1800)
+        if recruit_page and data.get("page") != "choice":
+            raise Pause("无法核对征聘选项。")
+        result = choose_park(data, frame.size, memory)
+        if result:
+            opt, why = result
+            view.update(action="play", x=opt["x"], y=opt["y"], end_x=0, end_y=0, evidence=why)
+        elif any(word in str(view["evidence"]) for word in ("征聘", "招募", "推进天数", "下一天", "选择声骸")):
+            raise Pause("两次经营页面识别不一致。")
+    elif view["screen"] != "loading":
+        memory.clear()
     for x, y in (("x", "y"), ("end_x", "end_y")):
         if type(view[x]) is not int or type(view[y]) is not int:
             raise Pause("坐标无效。")
@@ -171,9 +201,9 @@ def observe(image, model, context):
     return view
 
 
-def screen_text(frame):
+def screen_rows(frame):
     if sys.platform != "win32":
-        return ""
+        return []
     with tempfile.TemporaryDirectory() as temp:
         snapshot = Path(temp) / "frame.png"
         frame.save(snapshot)
@@ -184,8 +214,19 @@ def screen_text(frame):
                 capture_output=True, encoding="utf-8", errors="replace", timeout=15,
                 creationflags=subprocess.CREATE_NO_WINDOW)
         except (OSError, subprocess.TimeoutExpired):
-            return ""
-    return result.stdout if result.returncode == 0 else ""
+            return []
+    if result.returncode:
+        return []
+    rows = []
+    for group in result.stdout.strip().split("\n\n"):
+        if not group:
+            continue
+        words = [json.loads(line) for line in group.splitlines()]
+        label = unicodedata.normalize("NFKC", "".join(w["t"] for w in words)).strip()
+        x = (min(w["x"] for w in words) + max(w["x"]+w["w"] for w in words)) // 2
+        y = (min(w["y"] for w in words) + max(w["y"]+w["h"] for w in words)) // 2
+        rows.append((label, x, y))
+    return rows
 
 
 def explicit_completion(lines):
