@@ -13,6 +13,8 @@ import time
 import unicodedata
 from urllib import error, request
 
+from PIL import Image, ImageDraw, ImageFont
+
 from park import PARK_PROMPT, PARK_SCHEMA, choose_park, is_recruitment, read_free_cards
 from weekly import ACTIONS, REWARDS, SCREENS, Pause
 
@@ -62,8 +64,10 @@ def read_decision(response):
         raise IncompleteReply("服务响应缺少消息")
     if packet.get("error"):
         raise Pause(f"Ollama 推理失败：{packet['error']}")
-    if packet.get("done") is False or packet.get("done_reason") == "length":
-        raise IncompleteReply("模型未完成输出")
+    if packet.get("done") is False:
+        raise IncompleteReply("Ollama 未返回已完成的推理结果")
+    if packet.get("done_reason") == "length":
+        raise IncompleteReply("模型输出达到长度上限")
     message = packet.get("message")
     content = message.get("content") if isinstance(message, dict) else None
     if not isinstance(content, str) or not content.strip():
@@ -154,6 +158,71 @@ def ask_frame(model, encoded, prompt, schema, limit):
     return model_response(req, model)
 
 
+def read_gold_count(frame, label):
+    """Isolate the current counter immediately above 游历值, away from reward tiers."""
+    _, x, y = label
+    w, h = frame.size
+    area = frame.crop((int(x-.025*w), int(y-.075*h), int(x+.09*w), int(y-.029*h)))
+    mask = Image.new("L", area.size)
+    mask.putdata([255 if r > 180 and g > 145 and g-b > 42 and r >= g else 0
+                  for r, g, b in area.convert("RGB").getdata()])
+    box = mask.getbbox()
+    if box is None:
+        return None
+    glyphs = mask.crop(box)
+    if not .012*h <= glyphs.height <= .047*h or not .16 <= glyphs.width/glyphs.height <= 5:
+        return None
+    glyphs = glyphs.resize((round(glyphs.width * 56 / glyphs.height), 56))
+    try:
+        font = ImageFont.truetype("msyh.ttc", 52)
+    except OSError:
+        return None
+    # Windows Chinese OCR frequently drops isolated digits without a text baseline.
+    panel = Image.new("RGB", (170+glyphs.width, 100), "white")
+    ImageDraw.Draw(panel).text((8, 12), "数值", font=font, fill="black")
+    panel.paste("black", (136, 22, 136+glyphs.width, 78), glyphs)
+    text = "".join(s for s, _, _ in screen_rows(panel))
+    match = re.fullmatch(r"数值(0|[1-9][0-9]{0,5})", text)
+    return int(match[1]) if match else None
+
+
+def weekly_track(frame, rows):
+    """Use the game's labelled weekly track when it determines the next action."""
+    w, h = frame.size
+    if not any("周度游历" in s and y < .23*h for s, _, y in rows):
+        return None
+    if any(re.search(r"是否|取消|购买|确认消耗", s) for s, _, _ in rows):
+        return None
+    cards = [r for r in rows if "幻梦游园" in r[0] and .22*h < r[2] < .65*h]
+    others = [r for r in rows if "千道门扉" in r[0] and .22*h < r[2] < .65*h]
+    labels = [r for r in rows if r[0].strip(" ,.:：") == "游历值" and r[2] > .72*h]
+    if len(cards) != 1 or len(others) != 1 or len(labels) != 1:
+        return None
+    if cards[0][1] >= others[0][1] or abs(cards[0][2]-others[0][2]) > .06*h:
+        return None
+    _, lx, ly = labels[0]
+    tiers = sorted((x, int(s)) for s,x,y in rows if x > lx and abs(y-ly) < .018*h
+                   and re.fullmatch("[1-9][0-9]{1,4}", s))
+    if len(tiers) != 6 or any(b[1] <= a[1] for a,b in zip(tiers, tiers[1:])):
+        return None
+    points = read_gold_count(frame, labels[0])
+    if points is None or points > tiers[-1][1]:
+        return None
+    cap = tiers[-1][1]
+    claim = [r for r in rows if r[0] in ("一键领取", "领取") and r[2] > .7*h]
+    if points < tiers[0][1] and not claim:
+        action, rewards, button = "enter_park", "locked", cards[0]
+        why = f"未达到首档 {tiers[0][1]}，前往幻梦游园·狂想"
+    elif points >= tiers[0][1] and len(claim) == 1:
+        action, rewards, button = "claim", "claimable", claim[0]
+        why = f"检测到{button[0]}按钮"
+    else:
+        return None
+    return dict(screen="weekly", action=action, rewards=rewards, risk=False,
+                points=points, cap=cap, x=button[1], y=button[2], end_x=0, end_y=0,
+                evidence=f"本周游历值 {points}/{cap}，{why}")
+
+
 def observe(image, model, context, park_memory=None):
     memory = {} if park_memory is None else park_memory
     frame = image.convert("RGB")
@@ -168,9 +237,12 @@ def observe(image, model, context, park_memory=None):
         memory.clear()
         return completed
     caption = f"\n截图尺寸 {frame.width}×{frame.height}。{context}\n画面文字识别参考：\n{lines[:3000]}"
-    recruit_page = is_recruitment(rows)
+    track = weekly_track(frame, rows)
+    recruit_page = not track and is_recruitment(rows)
     cards = read_free_cards(rows) if recruit_page else None
-    if recruit_page:
+    if track:
+        view = track
+    elif recruit_page:
         view = dict(screen="park", action="play", risk=False, rewards="unknown",
                     points=-1, cap=-1, evidence="", x=0, y=0, end_x=0, end_y=0)
     else:
