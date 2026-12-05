@@ -83,7 +83,7 @@ def act(command, view, window, frame, guard):
     left, top = window[1][:2]
     x, y = coords[0]
     if not user.SetCursorPos(left+x, top+y):
-        raise Pause("无法定位鼠标。")
+        raise Pause("Windows 拒绝定位鼠标。请检查鸣潮与终端的运行权限是否一致，以及游戏是否仍在前台。")
     guard()
     user.mouse_event(2, 0, 0, 0, 0)
     try:
@@ -145,7 +145,7 @@ def main():
         guard()
         print(f'{view["screen"]} / {view["action"]}  {view["evidence"]}', flush=True)
         if not args.run:
-            print("预览结束。")
+            print("预览结束。本次没有点击。要连续执行周常，请运行 py run.py --run。")
             return
         command = state.step(view)
         if command == "done":
