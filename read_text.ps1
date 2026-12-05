@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][string]$ImagePath)
+param([string]$ImagePath)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
@@ -19,8 +19,15 @@ function Read-Operation($Operation, $Result) {
 }
 $engine = $ocrType::TryCreateFromLanguage($languageType::new('zh-Hans'))
 if (-not $engine) { return }
-$file = Read-Operation ($fileType::GetFileFromPathAsync($ImagePath)) $fileType
-$stream = Read-Operation ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) $streamType
+if ($ImagePath) {
+    $file = Read-Operation ($fileType::GetFileFromPathAsync($ImagePath)) $fileType
+    $stream = Read-Operation ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) $streamType
+} else {
+    $memory = [System.IO.MemoryStream]::new()
+    [Console]::OpenStandardInput().CopyTo($memory)
+    $memory.Position = 0
+    $stream = [System.IO.WindowsRuntimeStreamExtensions]::AsRandomAccessStream($memory)
+}
 try {
     $decoder = Read-Operation ($decoderType::CreateAsync($stream)) $decoderType
     $bitmap = Read-Operation ($decoder.GetSoftwareBitmapAsync()) $bitmapType

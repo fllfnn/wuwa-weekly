@@ -8,7 +8,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 import unicodedata
 from urllib import error, request
@@ -223,6 +222,26 @@ def weekly_track(frame, rows):
                 evidence=f"本周游历值 {points}/{cap}，{why}")
 
 
+def park_lobby(size, rows):
+    """Recognize the weekly park lobby from its title, rules panel and actual button."""
+    w, h = size
+    if not any(re.fullmatch(r"幻梦游园[·.。・]?狂想", s) and x < .45*w and y < .18*h
+               for s, x, y in rows):
+        return None
+    panel = {s for s, x, y in rows if x > .48*w and .08*h < y < .75*h}
+    if not {"本周游园", "关卡目标", "关卡环境"}.issubset(panel):
+        return None
+    if any(re.search("是否|取消|购买|确认消耗|放弃", s) for s, _, _ in rows):
+        return None
+    buttons = [(x, y) for s, x, y in rows if s == "开始游戏" and x > .65*w and y > .75*h]
+    if len(buttons) != 1:
+        return None
+    x, y = buttons[0]
+    return dict(screen="park", action="start_park", lobby_verified=True, risk=False,
+                points=-1, cap=-1, rewards="unknown", x=x, y=y, end_x=0, end_y=0,
+                evidence="已确认幻梦游园·狂想入口和「开始游戏」按钮")
+
+
 def observe(image, model, context, park_memory=None):
     memory = {} if park_memory is None else park_memory
     frame = image.convert("RGB")
@@ -237,7 +256,7 @@ def observe(image, model, context, park_memory=None):
         memory.clear()
         return completed
     caption = f"\n截图尺寸 {frame.width}×{frame.height}。{context}\n画面文字识别参考：\n{lines[:3000]}"
-    track = weekly_track(frame, rows)
+    track = park_lobby(frame.size, rows) or weekly_track(frame, rows)
     recruit_page = not track and is_recruitment(rows)
     cards = read_free_cards(rows) if recruit_page else None
     if track:
@@ -276,21 +295,21 @@ def observe(image, model, context, park_memory=None):
 def screen_rows(frame):
     if sys.platform != "win32":
         return []
-    with tempfile.TemporaryDirectory() as temp:
-        snapshot = Path(temp) / "frame.png"
-        frame.save(snapshot)
-        try:
-            result = subprocess.run(
-                ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                 "-File", str(Path(__file__).with_name("read_text.ps1")), str(snapshot)],
-                capture_output=True, encoding="utf-8", errors="replace", timeout=15,
-                creationflags=subprocess.CREATE_NO_WINDOW)
-        except (OSError, subprocess.TimeoutExpired):
-            return []
+    snapshot = io.BytesIO()
+    frame.save(snapshot, format="PNG")
+    try:
+        result = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+             "-File", str(Path(__file__).with_name("read_text.ps1"))],
+            input=snapshot.getvalue(), capture_output=True, timeout=15,
+            creationflags=subprocess.CREATE_NO_WINDOW)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
     if result.returncode:
         return []
     rows = []
-    for group in result.stdout.strip().split("\n\n"):
+    output = result.stdout.decode("utf-8", errors="replace").replace("\r\n", "\n")
+    for group in output.strip().split("\n\n"):
         if not group:
             continue
         words = [json.loads(line) for line in group.splitlines()]

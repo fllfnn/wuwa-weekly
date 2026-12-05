@@ -1,5 +1,6 @@
 """Windows foreground client capture and mouse interaction."""
 import argparse
+from concurrent.futures import Future
 import ctypes as ct
 from ctypes import wintypes as wt
 from pathlib import Path
@@ -10,6 +11,64 @@ import time
 from PIL import Image, ImageChops, ImageGrab, ImageStat
 from vision import observe
 from weekly import Pause, Session
+
+
+class StopKey:
+    """Reserve F8 on this thread so short taps remain queued while other work runs."""
+
+    def __enter__(self):
+        self.user = ct.windll.user32
+        if not self.user.RegisterHotKey(None, 1, 0x4000, 0x77):
+            raise Pause("无法注册全局 F8。请先关闭其他助手或占用 F8 的程序，再启动。")
+        return self
+
+    def __exit__(self, *_):
+        self.user.UnregisterHotKey(None, 1)
+
+    def check(self):
+        msg = wt.MSG()
+        while self.user.PeekMessageW(ct.byref(msg), None, 0x0312, 0x0312, 1):
+            if msg.wParam == 1:
+                raise Pause("F8 已停止操作。")
+        if self.user.GetAsyncKeyState(0x77) & 0x8000:
+            raise Pause("F8 已停止操作。")
+
+    def wait(self, seconds):
+        until = time.monotonic() + seconds
+        while True:
+            self.check()
+            left = until - time.monotonic()
+            if left <= 0:
+                return
+            time.sleep(min(left, .025))
+
+
+def read_while_running(reader, check_stop, *, timeout=180):
+    # Only the main thread can perform input. Late results never dispatch an action.
+    result = Future()
+
+    def read():
+        try:
+            result.set_result(reader())
+        except BaseException as exc:
+            result.set_exception(exc)
+
+    check_stop()
+    worker = threading.Thread(target=read, daemon=True)
+    worker.start()
+    start = time.monotonic()
+    next_notice = 6
+    while worker.is_alive():
+        check_stop()
+        elapsed = time.monotonic() - start
+        if elapsed >= timeout:
+            raise Pause("本步画面识别超时，已停止操作。")
+        if elapsed >= next_notice:
+            print(f"正在识别游戏画面，已等待 {int(elapsed)} 秒。按 F8 可立即停止。", flush=True)
+            next_notice += 15
+        worker.join(.025)
+    check_stop()
+    return result.result()
 
 
 def game_window():
@@ -73,12 +132,13 @@ def act(command, view, window, frame, guard):
         raise Pause("识别期间画面变化，请在页面稳定后重新运行。")
     guard()
     user = ct.windll.user32
-    if command == "f2":
-        user.keybd_event(0x71, 0x3c, 0, 0)
+    if command in ("f2", "esc"):
+        vk, scan = (0x71, 0x3c) if command == "f2" else (0x1b, 0x01)
+        user.keybd_event(vk, scan, 0, 0)
         try:
             time.sleep(.07)
         finally:
-            user.keybd_event(0x71, 0x3c, 2, 0)
+            user.keybd_event(vk, scan, 2, 0)
         return
     left, top = window[1][:2]
     x, y = coords[0]
@@ -113,23 +173,17 @@ def main():
     if sys.platform != "win32":
         raise Pause("实时模式需要 Windows。")
     ct.windll.user32.SetProcessDPIAware()
-    stop = threading.Event()
+    with StopKey() as stop:
+        live(args, stop)
 
-    def watch_key():
-        while not stop.is_set():
-            if ct.windll.user32.GetAsyncKeyState(0x77) & 0x8000:
-                stop.set()
-            stop.wait(.025)
 
-    threading.Thread(target=watch_key, daemon=True).start()
-    print("请在 5 秒内切换到鸣潮。按 F8 停止。", flush=True)
-    if stop.wait(5):
-        raise Pause("已停止。")
+def live(args, stop):
+    print("全局 F8 已就绪。请在 5 秒内切换到鸣潮。", flush=True)
+    stop.wait(5)
     window = game_window()
 
     def guard():
-        if stop.is_set():
-            raise Pause("F8 已停止操作。")
+        stop.check()
         if game_window() != window:
             raise Pause("游戏已失焦或窗口位置发生变化。")
 
@@ -141,7 +195,7 @@ def main():
         guard()
         frame = capture(window[1])
         context = "结算后正在返回周度总览。" if state.returning else "每局结束先返回周度总览。"
-        view = observe(frame, args.model, context, park_memory)
+        view = read_while_running(lambda: observe(frame, args.model, context, park_memory), stop.check)
         guard()
         print(f'{view["screen"]} / {view["action"]}  {view["evidence"]}', flush=True)
         if not args.run:
