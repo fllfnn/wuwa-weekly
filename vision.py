@@ -222,16 +222,27 @@ def weekly_track(frame, rows):
         cards = [("幻梦游园·狂想", 280, 371)]
     others = [r for r in rows if "千道门扉" in r[0] and .22*h < r[2] < .65*h]
     labels = [r for r in rows if r[0].strip(" ,.:：") == "游历值" and r[2] > .72*h]
-    if len(cards) != 1 or len(others) != 1 or len(labels) != 1:
+    if len(cards) != 1 or len(labels) != 1 or len(others) > 1 or (not others and not states):
         return None
-    if cards[0][1] >= others[0][1] or abs(cards[0][2]-others[0][2]) > .06*h:
+    if others and (cards[0][1] >= others[0][1] or abs(cards[0][2]-others[0][2]) > .06*h):
         return None
     _, lx, ly = labels[0]
     tiers = sorted((x, int(s)) for s,x,y in rows if x > lx and abs(y-ly) < .018*h
                    and re.fullmatch("[1-9][0-9]{1,4}", s))
+    # At the cap every chest must be independently recognizable as earned.
+    # An OCR error on a middle milestone need not hide a visible reward.
+    points = read_gold_count(frame, labels[0])
+    if (states and points is not None and all(s in ("claimed", "ready") for s in states)
+            and [n for x, n in tiers if abs(x-1278) < 23] == [points]):
+        claimable = "ready" in states
+        index = states.index("ready") if claimable else 0
+        return dict(screen="weekly", action="claim" if claimable else "inspect", risk=False,
+                    rewards="claimable" if claimable else "all_claimed", points=points, cap=points,
+                    x=533+160*index if claimable else 0, y=809 if claimable else 0, end_x=0, end_y=0,
+                    evidence=f"本周游历值 {points}/{points}，" +
+                    (f"领取第 {index+1} 档亮起的宝箱" if claimable else "六档奖励均已显示领取勾选"))
     if len(tiers) != 6 or any(b[1] <= a[1] for a,b in zip(tiers, tiers[1:])):
         return None
-    points = read_gold_count(frame, labels[0])
     if points is None or points > tiers[-1][1]:
         return None
     cap = tiers[-1][1]

@@ -44,7 +44,8 @@ class WeeklyTrackTests(unittest.TestCase):
         frame.paste(template("ready_chest"), (519+800, 795))
         frame.paste(template("red_dot"), (552+800, 773))
         session = Session()
-        with patch("vision.screen_rows", return_value=self.rows), patch("vision.read_gold_count", return_value=6000), patch("vision.ask_frame") as model:
+        rows = [r for r in self.rows if r[0] not in ("4000", "千道门扉的异想")]
+        with patch("vision.screen_rows", return_value=rows), patch("vision.read_gold_count", return_value=6000), patch("vision.ask_frame") as model:
             view = observe(frame, "test", "")
             self.assertEqual((view["action"], session.step(view)), ("claim", "click"))
             frame.paste("black", (1300, 760, 1380, 840))

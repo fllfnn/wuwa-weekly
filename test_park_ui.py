@@ -16,6 +16,22 @@ class ParkUITests(unittest.TestCase):
             image.paste(template(name), position)
         return image
 
+    def test_read_event_choices_at_actual_row_positions(self):
+        event = self.screen([("event", (808, 174))])
+        rows = [("获得随机1只金色稀有度的乐园声骸", 769, 286),
+                ("获得随机3只紫色稀有度乐园声骸", 758, 359),
+                ("你对此不感兴趣", 674, 432), ("确认", 1077, 551)]
+        memory = {}
+        with patch("vision.screen_rows", return_value=rows), patch("vision.ask_frame") as model:
+            view = observe(event, "test", "", memory)
+            self.assertEqual(view["y"], 286)
+            event.paste(template("event_ok"), (1044, 533))
+            self.assertEqual(observe(event, "test", "", memory)["y"], 551)
+            model.assert_not_called()
+        rows[0] = ("消耗乐园券", 768, 286)
+        with patch("vision.screen_rows", return_value=rows):
+            self.assertEqual(observe(event, "test", "", {})["y"], 432)
+
     def test_lossless_live_board_heading_uses_same_control_as_saved_preview(self):
         board = self.screen([("next_day", (1225, 784)), ("blessing_ready", (221, 682))])
         with Image.open(Path(__file__).with_name("testdata") / "raw_board_heading.png") as heading:
@@ -84,3 +100,10 @@ class ParkUITests(unittest.TestCase):
             self.assertEqual((session.step(view), view["action"]), ("click", "back_to_weekly"))
             self.assertNotIn("return_deadline", memory)
             model.assert_not_called()
+
+    def test_endless_mode_explanation_shifts_result_table(self):
+        result = self.screen([("result_rows", (601, 385)), ("result_home", (908, 717))])
+        with patch("vision.ask_frame", side_effect=AssertionError("unexpected model fallback")):
+            view = observe(result, "test", "")
+        self.assertEqual((view["screen"], view["action"]), ("result", "back_to_weekly"))
+        self.assertEqual(Session().step(view), "click")

@@ -223,7 +223,7 @@ def live(args, stop):
                 park_memory["stage_deadline"] = time.monotonic() + 12
             elif view["action"] in ("confirm_stage", "board_control"):
                 park_memory["control_deadline"] = time.monotonic() + 9
-            elif view["action"] in ("back_to_weekly", "claim", "dismiss_reward"):
+            elif command == "esc" or view["action"] in ("back_to_weekly", "claim", "dismiss_reward"):
                 park_memory["transition_from"] = view["screen"]
                 park_memory["return_deadline"] = time.monotonic() + 12
         stop.wait(1.25)

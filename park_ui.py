@@ -58,6 +58,22 @@ def card_income(frame, offsets, read_text):
     return values
 
 
+def event_option(frame, read_text):
+    if not read_text:
+        return None
+    rows = read_text(frame)
+    if not any(s == "确认" and 1010 < x < 1140 and 520 < y < 580 for s, x, y in rows):
+        return None
+    options = [(s, y) for s, x, y in rows if 570 < x < 1190 and 255 < y < 508]
+    skip = [y for s, y in options if s == "你对此不感兴趣"]
+    if len(skip) != 1:
+        return None
+    labels = [s.replace("的乐园", "乐园") for s, y in sorted(options, key=lambda opt: opt[1])]
+    if labels == ["获得随机1只金色稀有度乐园声骸", "获得随机3只紫色稀有度乐园声骸", "你对此不感兴趣"]:
+        return min(y for _, y in options), "获得一只随机金色乐园声骸"
+    return skip[0], "选择「你对此不感兴趣」"
+
+
 def park_controls(frame, memory, read_text=None, returning=False):
     if frame.size != (1440, 900):
         return None
@@ -71,7 +87,9 @@ def park_controls(frame, memory, read_text=None, returning=False):
         if returning:
             return decision("back_to_weekly", 1353, 44, "从狂想大厅返回周度游历")
         return {**decision("start_park", 1294, 839, "开始本周游园"), "lobby_verified": True}
-    if matches(frame, "result_rows", 601, 420) and matches(frame, "result_home", 908, 717):
+    # The additional endless-mode explanation moves the score table upward.
+    if matches(frame, "result_home", 908, 717) and any(
+            matches(frame, "result_rows", 601, y) for y in (420, 385)):
         return {**decision("back_to_weekly", 954, 733, "整局已结算，点击返回主页"),
                 "screen": "result", "result_verified": True}
     if matches(frame, "obtained", 684, 232) and matches(frame, "dismiss", 655, 791):
@@ -92,10 +110,13 @@ def park_controls(frame, memory, read_text=None, returning=False):
         elif matches(frame, "decline_event", 595, 479):
             target, label = 494, "选择「你对此不感兴趣」"
         else:
-            return None
-        if memory.get("event_choice") == target and matches(frame, "event_ok", 1044, 533):
+            option = event_option(frame, read_text)
+            if not option:
+                return None
+            target, label = option
+        if memory.get("event_choice") == label and matches(frame, "event_ok", 1044, 533):
             return decision("board_control", 1075, 551, "确认奇缘异遇：" + label)
-        memory["event_choice"] = target
+        memory["event_choice"] = label
         return decision("board_control", 1075, target, "奇缘异遇：" + label)
     if matches(frame, "board", 52, 34) and matches(frame, "next_day", 1225, 784, 25):
         memory.pop("card_column", None)
