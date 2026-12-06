@@ -5,11 +5,34 @@ from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
-from vision import model_response, read_decision
+from vision import model_response, read_decision, start_ollama
 from weekly import Pause
 
 
 class ServiceTests(unittest.TestCase):
+    def test_already_ready_server_is_reused(self):
+        with patch("vision.ollama_ready", return_value=True), patch("vision.subprocess.Popen") as launch:
+            start_ollama()
+            launch.assert_not_called()
+
+    def test_slow_server_allowed_time_to_start(self):
+        with patch("vision.ollama_ready", side_effect=[False, False, True]), patch(
+                "vision.shutil.which", return_value="ollama"), patch("vision.subprocess.Popen") as launch, patch(
+                "vision.time.monotonic", side_effect=[0, 1, 31]), patch("vision.time.sleep"):
+            launch.return_value.poll.return_value = None
+            start_ollama()
+            launch.assert_called_once()
+
+    def test_exited_server_reports_reason(self):
+        from unittest.mock import Mock
+        def fail(*args, **kwargs):
+            kwargs["stderr"].write(b"Error: listen tcp: bind: address in use\n")
+            return Mock(returncode=1, poll=lambda: 1)
+        with patch("vision.ollama_ready", return_value=False), patch("vision.shutil.which", return_value="ollama"), patch(
+                "vision.subprocess.Popen", side_effect=fail), patch("vision.time.sleep"):
+            with self.assertRaisesRegex(Pause, "bind: address in use"):
+                start_ollama()
+
     def test_unfinished_reply_retries_same_frame_on_cpu_and_reuses_it(self):
         req = Request("http://127.0.0.1:11434/api/chat",
                       data=b'{"model":"demo","messages":[{"images":["test"]}],"stream":false}')

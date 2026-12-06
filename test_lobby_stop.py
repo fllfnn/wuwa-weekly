@@ -17,6 +17,28 @@ ROWS = [("幻梦游园·狂想", 215, 61), ("本周游园", 1126, 145),
 
 
 class LobbyTests(unittest.TestCase):
+    def test_transition_then_lobby_uses_fresh_frame_without_model(self):
+        memory = {"lobby_deadline": time.monotonic() + 12}
+        image = Image.new("RGB", (1440, 900))
+        rows = [("·幻梦游园。狂想", 215, 61), *ROWS[1:]]
+        with patch("vision.screen_rows", side_effect=[[], rows]), patch("vision.ask_frame") as model:
+            loading = observe(image, "test", "", memory)
+            lobby = observe(image, "test", "", memory)
+            model.assert_not_called()
+        self.assertEqual((loading["screen"], loading["action"]), ("loading", "wait"))
+        self.assertEqual(lobby["action"], "start_park")
+        self.assertNotIn("lobby_deadline", memory)
+
+    def test_loading_grace_expires_into_normal_recognition(self):
+        memory = {"lobby_deadline": time.monotonic() - 1}
+        view = dict(screen="unknown", action="pause", risk=True, rewards="unknown",
+                    points=-1, cap=-1, x=0, y=0, end_x=0, end_y=0, evidence="弹窗")
+        with patch("vision.screen_rows", return_value=[]), patch("vision.ask_frame", return_value=view) as model:
+            result = observe(Image.new("RGB", (800, 600)), "test", "", memory)
+            model.assert_called_once()
+        self.assertTrue(result["risk"])
+        self.assertNotIn("lobby_deadline", memory)
+
     def test_resume_from_lobby_without_model(self):
         with patch("vision.screen_rows", return_value=ROWS), patch("vision.ask_frame") as model:
             view = observe(Image.new("RGB", (2560, 1600)), "test", "")

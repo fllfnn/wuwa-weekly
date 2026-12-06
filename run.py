@@ -216,6 +216,8 @@ def live(args, stop):
         last = current, view["x"], view["y"], frame
         if command != "wait":
             act(command, view, window, frame, guard)
+            if view["action"] == "enter_park":
+                park_memory["lobby_deadline"] = time.monotonic() + 12
         stop.wait(1.25)
     raise Pause("达到单次运行步数上限，尚未确认领奖完成。")
 

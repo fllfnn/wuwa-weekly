@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import unicodedata
 from urllib import error, request
@@ -27,7 +28,18 @@ class IncompleteReply(ValueError):
     """The local server responded without a usable decision."""
 
 
+def ollama_ready():
+    try:
+        with local.open(API + "/api/version", timeout=1) as reply:
+            data = json.load(reply)
+        return isinstance(data, dict) and bool(data.get("version"))
+    except (OSError, ValueError):
+        return False
+
+
 def start_ollama():
+    if ollama_ready():
+        return
     executable = shutil.which("ollama")
     if not executable and sys.platform == "win32":
         installed = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs/Ollama/ollama.exe"
@@ -36,22 +48,29 @@ def start_ollama():
     if not executable:
         raise Pause("无法连接本机 Ollama，也未找到 ollama 程序。请先安装并打开 Ollama。")
     print("正在启动本机 Ollama，首次识别可能需要一些时间……", flush=True)
-    process = subprocess.Popen(
-        [executable, "serve"], env=dict(os.environ, OLLAMA_HOST="127.0.0.1:11434"),
-        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    deadline = time.monotonic() + 20
-    while time.monotonic() < deadline:
-        try:
-            with local.open(API + "/api/version", timeout=1) as reply:
-                if json.load(reply).get("version"):
-                    return
-        except (OSError, ValueError):
-            pass
-        if process.poll() is not None and time.monotonic() + 3 < deadline:
-            deadline = time.monotonic() + 3
-        time.sleep(.25)
-    raise Pause("本机 Ollama 未能在 127.0.0.1:11434 启动。请在新的 PowerShell 窗口运行 ollama serve 查看原因。")
+    address = API.removeprefix("http://")
+    with tempfile.TemporaryFile() as errors:
+        process = subprocess.Popen(
+            [executable, "serve"], env=dict(os.environ, OLLAMA_HOST=address),
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            if ollama_ready():
+                return
+            if process.poll() is not None:
+                # Another launcher may have won the race to bind this port.
+                for _ in range(3):
+                    time.sleep(.4)
+                    if ollama_ready():
+                        return
+                errors.seek(max(0, errors.seek(0, os.SEEK_END) - 8192))
+                lines = errors.read().decode("utf-8", "replace").splitlines()
+                detail = next((s for s in reversed(lines) if re.search(
+                    r"error|fail|denied|listen tcp|bind:", s, re.I) and "env=" not in s), "")
+                raise Pause(f"Ollama 启动进程已退出（退出码 {process.returncode}，{address}）。{detail[:500]}")
+            time.sleep(.25)
+        raise Pause(f"Ollama 进程 {process.pid} 仍在运行，等待 60 秒后 {address} 的版本接口仍未就绪。")
 
 
 def read_decision(response):
@@ -225,7 +244,7 @@ def weekly_track(frame, rows):
 def park_lobby(size, rows):
     """Recognize the weekly park lobby from its title, rules panel and actual button."""
     w, h = size
-    if not any(re.fullmatch(r"幻梦游园[·.。・]?狂想", s) and x < .45*w and y < .18*h
+    if not any(re.fullmatch(r"[·.。・]?幻梦游园[·.。・]?狂想", s) and x < .45*w and y < .18*h
                for s, x, y in rows):
         return None
     panel = {s for s, x, y in rows if x > .48*w and .08*h < y < .75*h}
@@ -256,7 +275,13 @@ def observe(image, model, context, park_memory=None):
         memory.clear()
         return completed
     caption = f"\n截图尺寸 {frame.width}×{frame.height}。{context}\n画面文字识别参考：\n{lines[:3000]}"
-    track = park_lobby(frame.size, rows) or weekly_track(frame, rows)
+    track = park_lobby(frame.size, rows)
+    if track is None and time.monotonic() < memory.get("lobby_deadline", 0):
+        return dict(screen="loading", action="wait", risk=False, points=-1, cap=-1,
+                    rewards="unknown", x=0, y=0, end_x=0, end_y=0,
+                    evidence="已点击狂想入口，等待大厅显示后重新读屏")
+    memory.pop("lobby_deadline", None)
+    track = track or weekly_track(frame, rows)
     recruit_page = not track and is_recruitment(rows)
     cards = read_free_cards(rows) if recruit_page else None
     if track:
