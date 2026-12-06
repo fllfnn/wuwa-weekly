@@ -16,7 +16,7 @@ from urllib import error, request
 from PIL import Image, ImageDraw, ImageFont
 
 from park import PARK_PROMPT, PARK_SCHEMA, choose_park, is_recruitment, read_free_cards
-from park_ui import park_controls, tier_states
+from park_ui import park_controls, tier_states, ui_reference_frame
 from weekly import ACTIONS, REWARDS, SCREENS, Pause
 
 
@@ -217,7 +217,7 @@ def weekly_track(frame, rows):
     if any(re.search(r"是否|取消|购买|确认消耗", s) for s, _, _ in rows):
         return None
     cards = [r for r in rows if "幻梦游园" in r[0] and .22*h < r[2] < .65*h]
-    states = tier_states(frame)
+    states = tier_states(ui_reference_frame(frame))
     if not cards and states:
         cards = [("幻梦游园·狂想", 280, 371)]
     others = [r for r in rows if "千道门扉" in r[0] and .22*h < r[2] < .65*h]
@@ -308,11 +308,16 @@ def observe(image, model, context, park_memory=None, *, returning=False):
     memory = {} if park_memory is None else park_memory
     frame = image.convert("RGB")
     frame.thumbnail((1440, 900))
-    control = park_controls(frame, memory, screen_rows, returning)
+    control = park_controls(ui_reference_frame(frame), memory, screen_rows, returning)
+    leaving = memory.get("transition_from") if time.monotonic() < memory.get("return_deadline", 0) else None
+    if control and control["screen"] == leaving:
+        control = None
     if (control and control["action"] == "start_park"
             and time.monotonic() < memory.get("stage_deadline", 0)):
         control = None
     if control:
+        memory.pop("return_deadline", None)
+        memory.pop("transition_from", None)
         memory.pop("stage_deadline", None)
         memory.pop("control_deadline", None)
         for axis, scale in (("x", image.width / frame.width), ("y", image.height / frame.height)):
@@ -326,6 +331,15 @@ def observe(image, model, context, park_memory=None, *, returning=False):
         return completed
     caption = f"\n截图尺寸 {frame.width}×{frame.height}。{context}\n画面文字识别参考：\n{lines[:3000]}"
     track = stage_goal(frame.size, rows) or park_lobby(frame.size, rows)
+    if leaving:
+        if not track:
+            track = weekly_track(frame, rows)
+        if not track or track["screen"] == leaving:
+            return dict(screen="loading", action="wait", risk=False, points=-1, cap=-1,
+                        rewards="unknown", x=0, y=0, end_x=0, end_y=0,
+                        evidence="等待结算或领奖页面切换，再核对新画面")
+    memory.pop("return_deadline", None)
+    memory.pop("transition_from", None)
     if not track and time.monotonic() < memory.get("control_deadline", 0):
         return dict(screen="loading", action="wait", risk=False, points=-1, cap=-1,
                     rewards="unknown", x=0, y=0, end_x=0, end_y=0,

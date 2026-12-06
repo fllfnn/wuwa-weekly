@@ -1,4 +1,5 @@
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from PIL import Image
@@ -14,6 +15,14 @@ class ParkUITests(unittest.TestCase):
         for name, position in parts:
             image.paste(template(name), position)
         return image
+
+    def test_lossless_live_board_heading_uses_same_control_as_saved_preview(self):
+        board = self.screen([("next_day", (1225, 784)), ("blessing_ready", (221, 682))])
+        with Image.open(Path(__file__).with_name("testdata") / "raw_board_heading.png") as heading:
+            board.paste(heading, (48, 32))
+        with patch("vision.ask_frame", side_effect=AssertionError("unexpected model fallback")):
+            view = observe(board, "test", "")
+        self.assertEqual((view["action"], view["x"], view["y"]), ("board_control", 260, 722))
 
     def test_stage_goal_ocr_only_resumes_and_rejects_ambiguous_confirmation(self):
         rows = [("下乐园阶段1/7目标", 725, 237), ("请完成当前阶段目标", 720, 317),
@@ -60,3 +69,18 @@ class ParkUITests(unittest.TestCase):
             view = observe(Image.new("RGB", (1440, 900)), "test", "", memory)
         model.assert_not_called()
         self.assertEqual(Session(in_park=True).step(view), "wait")
+
+    def test_result_animation_then_lobby_preserves_return_to_weekly(self):
+        memory = {"transition_from": "result", "return_deadline": 1e12}
+        result = self.screen([("result_rows", (601, 420)), ("result_home", (908, 717))])
+        lobby = self.screen([("lobby_title", (120, 44)), ("lobby_start", (1246, 823)),
+                             ("lobby_close", (1336, 27))])
+        session = Session(in_park=True, returning=True)
+        with patch("vision.screen_rows", return_value=[]), patch("vision.ask_frame") as model:
+            for frame in (result, Image.new("RGB", result.size)):
+                view = observe(frame, "test", "", memory, returning=True)
+                self.assertEqual(session.step(view), "wait")
+            view = observe(lobby, "test", "", memory, returning=True)
+            self.assertEqual((session.step(view), view["action"]), ("click", "back_to_weekly"))
+            self.assertNotIn("return_deadline", memory)
+            model.assert_not_called()

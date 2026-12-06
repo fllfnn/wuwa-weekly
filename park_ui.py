@@ -1,5 +1,6 @@
 """Recognize stable controls observed in the 16:10 weekly park client."""
 from functools import lru_cache
+import io
 from pathlib import Path
 import re
 
@@ -16,6 +17,17 @@ def matches(frame, name, x, y, tolerance=15):
     sample = template(name)
     crop = frame.crop((x, y, x + sample.width, y + sample.height))
     return max(ImageStat.Stat(ImageChops.difference(crop, sample)).mean) < tolerance
+
+
+def ui_reference_frame(frame):
+    """Match the JPEG sampling used when collecting the 1440×900 UI templates."""
+    if frame.size != (1440, 900):
+        return frame
+    buffer = io.BytesIO()
+    frame.save(buffer, format="JPEG", quality=91, subsampling=2)
+    buffer.seek(0)
+    with Image.open(buffer) as reference:
+        return reference.convert("RGB")
 
 
 def card_income(frame, offsets, read_text):
