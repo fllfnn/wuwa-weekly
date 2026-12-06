@@ -10,6 +10,17 @@ from weekly import Pause
 
 
 class ServiceTests(unittest.TestCase):
+    def test_model_timeout_uses_cpu_without_restarting_service(self):
+        req = Request("http://127.0.0.1:11434/api/chat", data=b'{}')
+        for failure in (TimeoutError(), URLError(TimeoutError())):
+            reply = io.BytesIO(b'{"done":true,"message":{"content":"{}"}}')
+            with self.subTest(failure=failure), patch("vision.cpu_models", set()), patch(
+                    "vision.local.open", side_effect=[failure, reply]) as send, patch("vision.start_ollama") as launch:
+                self.assertEqual(model_response(req, "demo"), {})
+                self.assertEqual([c.kwargs["timeout"] for c in send.call_args_list], [45, 110])
+                self.assertEqual(json.loads(send.call_args.args[0].data)["options"]["num_gpu"], 0)
+                launch.assert_not_called()
+
     def test_already_ready_server_is_reused(self):
         with patch("vision.ollama_ready", return_value=True), patch("vision.subprocess.Popen") as launch:
             start_ollama()

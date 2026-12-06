@@ -101,10 +101,10 @@ def read_decision(response):
     return decision
 
 
-def request_decision(req, model):
+def request_decision(req, model, *, timeout=45):
     for attempt in range(2):
         try:
-            with local.open(req, timeout=180) as response:
+            with local.open(req, timeout=timeout) as response:
                 return read_decision(response)
         except error.HTTPError as exc:
             if exc.code == 404:
@@ -112,9 +112,13 @@ def request_decision(req, model):
             details = exc.read(2048).decode(errors="replace")
             raise Pause(f"Ollama 返回 HTTP {exc.code}：{details}") from exc
         except error.URLError as exc:
+            if isinstance(exc.reason, TimeoutError):
+                raise IncompleteReply(f"模型请求等待 {timeout} 秒超时") from exc
             if not isinstance(exc.reason, ConnectionRefusedError) or attempt:
                 raise Pause(f"无法连接本机 Ollama（{API}）：{exc.reason}") from exc
             start_ollama()
+        except TimeoutError as exc:
+            raise IncompleteReply(f"模型请求等待 {timeout} 秒超时") from exc
 
 
 def model_response(req, model):
@@ -129,7 +133,7 @@ def model_response(req, model):
     options.setdefault("num_predict", 512)
     fallback = request.Request(req.full_url, data=json.dumps(body).encode(), headers=req.headers)
     try:
-        decision = request_decision(fallback, model)
+        decision = request_decision(fallback, model, timeout=110)
     except IncompleteReply as exc:
         raise Pause(f"CPU 识别也未取得有效结果（{exc}）。本步已停止。") from exc
     cpu_models.add(model)
