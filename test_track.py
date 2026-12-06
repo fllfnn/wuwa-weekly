@@ -2,6 +2,8 @@ import unittest
 from unittest.mock import patch
 from PIL import Image
 from vision import observe
+from park_ui import template
+from weekly import Session
 
 
 class WeeklyTrackTests(unittest.TestCase):
@@ -33,3 +35,20 @@ class WeeklyTrackTests(unittest.TestCase):
                              (0, self.rows + [("取消", 500, 340)])]:
             with self.subTest(points=points), patch("vision.read_gold_count", return_value=points):
                 self.assertIsNone(weekly_track(frame, rows))
+
+    def test_claimed_and_unclaimed_chests_at_full_progress(self):
+        frame = Image.new("RGB", (1440, 900))
+        frame.paste(template("weekly_card"), (196, 356))
+        for i in range(5):
+            frame.paste(template("claimed_chest"), (518+160*i, 791))
+        frame.paste(template("ready_chest"), (519+800, 795))
+        frame.paste(template("red_dot"), (552+800, 773))
+        session = Session()
+        with patch("vision.screen_rows", return_value=self.rows), patch("vision.read_gold_count", return_value=6000), patch("vision.ask_frame") as model:
+            view = observe(frame, "test", "")
+            self.assertEqual((view["action"], session.step(view)), ("claim", "click"))
+            frame.paste("black", (1300, 760, 1380, 840))
+            frame.paste(template("claimed_chest"), (518+800, 791))
+            for expected in ("wait", "done"):
+                self.assertEqual(session.step(observe(frame, "test", "")), expected)
+            model.assert_not_called()

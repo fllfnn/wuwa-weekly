@@ -7,7 +7,7 @@ class Pause(RuntimeError):
 
 
 SCREENS = ("world", "guide", "weekly", "park", "result", "reward_popup", "loading", "unknown")
-ACTIONS = ("guide", "weekly_tab", "enter_park", "start_park", "play", "drag", "back_to_weekly",
+ACTIONS = ("guide", "weekly_tab", "enter_park", "start_park", "confirm_stage", "board_control", "play", "drag", "back_to_weekly",
            "claim", "dismiss_reward", "wait", "inspect", "pause")
 REWARDS = ("claimable", "all_claimed", "locked", "unknown")
 
@@ -33,6 +33,17 @@ class Session:
         if screen == "reward_popup" and self.claimed_popup and action == "dismiss_reward":
             return "click"
         self.claimed_popup = False
+        if screen == "result" and action == "back_to_weekly" and view.get("result_verified") is True:
+            self.in_park = self.returning = True
+            return "click"
+        if (screen == "park" and action == "board_control"
+                and view.get("control_verified") is True and not self.returning):
+            self.in_park = True
+            return "click"
+        if (screen == "park" and action == "confirm_stage"
+                and view.get("stage_verified") is True and not self.returning):
+            self.in_park = True
+            return "click"
         if screen == "park" and action == "start_park" and view.get("lobby_verified") is True:
             if self.returning:
                 return "esc"

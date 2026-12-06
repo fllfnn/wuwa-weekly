@@ -1,0 +1,62 @@
+import unittest
+from unittest.mock import patch
+
+from PIL import Image
+
+from park_ui import template
+from vision import observe, stage_goal
+from weekly import Pause, Session
+
+
+class ParkUITests(unittest.TestCase):
+    def screen(self, parts):
+        image = Image.new("RGB", (1440, 900))
+        for name, position in parts:
+            image.paste(template(name), position)
+        return image
+
+    def test_stage_goal_ocr_only_resumes_and_rejects_ambiguous_confirmation(self):
+        rows = [("下乐园阶段1/7目标", 725, 237), ("请完成当前阶段目标", 720, 317),
+                ("+本阶段天数", 467, 400), ("+本阶段乐园收益目标", 512, 453),
+                ("+本阶段通关奖励", 489, 506), ("确认", 720, 580)]
+        with patch("vision.screen_rows", return_value=rows), patch("vision.ask_frame") as model:
+            view = observe(Image.new("RGB", (2560, 1600)), "test", "", {"stage_deadline": 1e12})
+        model.assert_not_called()
+        self.assertEqual((view["x"], view["y"]), (1280, 1031))
+        self.assertEqual(Session().step(view), "click")
+        for extra in [("取消", 800, 580), ("确认", 850, 600)]:
+            self.assertIsNone(stage_goal((1440, 900), rows + [extra]))
+
+    def test_board_into_cards_and_confirmation(self):
+        memory = {}
+        state = Session()
+        board = self.screen([("board", (52, 34)), ("next_day", (1225, 784))])
+        card_parts = [("skip", (817, 722)), ("hide", (639, 817)), ("echo", (824, 233)),
+                      ("recommend", (851, 170))]
+        with patch("vision.ask_frame") as model, patch("vision.screen_rows") as ocr:
+            for image, expected in [(board, (1300, 804)), (self.screen(card_parts), (720, 262)),
+                                    (self.screen(card_parts + [("confirm_choice", (1083, 722))]), (1108, 738))]:
+                view = observe(image, "test", "", memory)
+                self.assertEqual((view["x"], view["y"]), expected)
+                self.assertEqual(state.step(view), "click")
+            model.assert_not_called()
+            ocr.assert_not_called()
+        with self.assertRaises(Pause):
+            Session().step({**view, "control_verified": False})
+
+    def test_unrecommended_cards_compare_visible_base_income(self):
+        cards = self.screen([("skip", (817, 722)), ("hide", (639, 817)),
+                             ("echo", (484, 233)), ("echo", (824, 233))])
+        rows = [("数值。2", 110, 38), ("数值、18", 110, 113)]
+        with patch("vision.screen_rows", return_value=rows), patch("vision.ask_frame") as model:
+            view = observe(cards, "test", "")
+        model.assert_not_called()
+        self.assertEqual(view["x"], 720)
+        self.assertIn("基础日产 18", view["evidence"])
+
+    def test_animation_after_advancing_day_waits_for_a_new_frame(self):
+        memory = {"control_deadline": 1e12}
+        with patch("vision.screen_rows", return_value=[]), patch("vision.ask_frame") as model:
+            view = observe(Image.new("RGB", (1440, 900)), "test", "", memory)
+        model.assert_not_called()
+        self.assertEqual(Session(in_park=True).step(view), "wait")

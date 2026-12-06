@@ -16,6 +16,7 @@ from urllib import error, request
 from PIL import Image, ImageDraw, ImageFont
 
 from park import PARK_PROMPT, PARK_SCHEMA, choose_park, is_recruitment, read_free_cards
+from park_ui import park_controls, tier_states
 from weekly import ACTIONS, REWARDS, SCREENS, Pause
 
 
@@ -216,6 +217,9 @@ def weekly_track(frame, rows):
     if any(re.search(r"是否|取消|购买|确认消耗", s) for s, _, _ in rows):
         return None
     cards = [r for r in rows if "幻梦游园" in r[0] and .22*h < r[2] < .65*h]
+    states = tier_states(frame)
+    if not cards and states:
+        cards = [("幻梦游园·狂想", 280, 371)]
     others = [r for r in rows if "千道门扉" in r[0] and .22*h < r[2] < .65*h]
     labels = [r for r in rows if r[0].strip(" ,.:：") == "游历值" and r[2] > .72*h]
     if len(cards) != 1 or len(others) != 1 or len(labels) != 1:
@@ -232,7 +236,21 @@ def weekly_track(frame, rows):
         return None
     cap = tiers[-1][1]
     claim = [r for r in rows if r[0] in ("一键领取", "领取") and r[2] > .7*h]
-    if points < tiers[0][1] and not claim:
+    if states:
+        if any((status == "locked") == (points >= threshold)
+               for status, (_, threshold) in zip(states, tiers)):
+            return None
+        if "ready" in states:
+            i = states.index("ready")
+            action, rewards, button = "claim", "claimable", ("宝箱", 533+160*i, 809)
+            why = f"领取 {tiers[i][1]} 档亮起的宝箱"
+        elif points == cap:
+            action, rewards, button = "inspect", "all_claimed", ("", 0, 0)
+            why = "六档奖励均已显示领取勾选"
+        else:
+            action, rewards, button = "enter_park", "locked", cards[0]
+            why = "已领取当前可领档位，继续狂想"
+    elif points < tiers[0][1] and not claim:
         action, rewards, button = "enter_park", "locked", cards[0]
         why = f"未达到首档 {tiers[0][1]}，前往幻梦游园·狂想"
     elif points >= tiers[0][1] and len(claim) == 1:
@@ -265,13 +283,41 @@ def park_lobby(size, rows):
                 evidence="已确认幻梦游园·狂想入口和「开始游戏」按钮")
 
 
-def observe(image, model, context, park_memory=None):
+def stage_goal(size, rows):
+    w, h = size
+    if any(re.search("是否|取消|购买|消耗|放弃|支付", s) for s, _, _ in rows):
+        return None
+    panel = [s for s, x, y in rows if .22*w < x < .78*w and .16*h < y < .62*h]
+    stages = [m[1] for s in panel if (m := re.fullmatch(r".?乐园阶段([1-7])/7目标", s))]
+    if len(stages) != 1 or "请完成当前阶段目标" not in panel:
+        return None
+    if not {"本阶段天数", "本阶段乐园收益目标", "本阶段通关奖励"} <= {s.lstrip("+") for s in panel}:
+        return None
+    buttons = [(x, y) for s, x, y in rows if s == "确认"]
+    if len(buttons) != 1:
+        return None
+    x, y = buttons[0]
+    if not (.4*w < x < .6*w and .59*h < y < .75*h):
+        return None
+    return dict(screen="park", action="confirm_stage", stage_verified=True, risk=False,
+                points=-1, cap=-1, rewards="unknown", x=x, y=y, end_x=0, end_y=0,
+                evidence=f"乐园阶段 {stages[0]}/7 目标说明，点击确认")
+
+
+def observe(image, model, context, park_memory=None, *, returning=False):
     memory = {} if park_memory is None else park_memory
     frame = image.convert("RGB")
     frame.thumbnail((1440, 900))
-    buf = io.BytesIO()
-    frame.save(buf, format="JPEG", quality=90)
-    encoded = base64.b64encode(buf.getvalue()).decode("ascii")
+    control = park_controls(frame, memory, screen_rows, returning)
+    if (control and control["action"] == "start_park"
+            and time.monotonic() < memory.get("stage_deadline", 0)):
+        control = None
+    if control:
+        memory.pop("stage_deadline", None)
+        memory.pop("control_deadline", None)
+        for axis, scale in (("x", image.width / frame.width), ("y", image.height / frame.height)):
+            control[axis] = round(control[axis] * scale)
+        return control
     rows = screen_rows(frame)
     lines = "\n".join(s for s,x,y in rows)
     completed = explicit_completion(lines)
@@ -279,7 +325,18 @@ def observe(image, model, context, park_memory=None):
         memory.clear()
         return completed
     caption = f"\n截图尺寸 {frame.width}×{frame.height}。{context}\n画面文字识别参考：\n{lines[:3000]}"
-    track = park_lobby(frame.size, rows)
+    track = stage_goal(frame.size, rows) or park_lobby(frame.size, rows)
+    if not track and time.monotonic() < memory.get("control_deadline", 0):
+        return dict(screen="loading", action="wait", risk=False, points=-1, cap=-1,
+                    rewards="unknown", x=0, y=0, end_x=0, end_y=0,
+                    evidence="等待棋盘结算或选卡动画结束")
+    memory.pop("control_deadline", None)
+    if time.monotonic() < memory.get("stage_deadline", 0) and (
+            not track or track["action"] == "start_park"):
+        return dict(screen="loading", action="wait", risk=False, points=-1, cap=-1,
+                    rewards="unknown", x=0, y=0, end_x=0, end_y=0,
+                    evidence="已开始游戏，等候阶段目标说明")
+    memory.pop("stage_deadline", None)
     if track is None and time.monotonic() < memory.get("lobby_deadline", 0):
         return dict(screen="loading", action="wait", risk=False, points=-1, cap=-1,
                     rewards="unknown", x=0, y=0, end_x=0, end_y=0,
@@ -288,6 +345,10 @@ def observe(image, model, context, park_memory=None):
     track = track or weekly_track(frame, rows)
     recruit_page = not track and is_recruitment(rows)
     cards = read_free_cards(rows) if recruit_page else None
+    if not track and not cards:
+        buf = io.BytesIO()
+        frame.save(buf, format="JPEG", quality=90)
+        encoded = base64.b64encode(buf.getvalue()).decode("ascii")
     if track:
         view = track
     elif recruit_page:

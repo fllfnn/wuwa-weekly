@@ -195,7 +195,8 @@ def live(args, stop):
         guard()
         frame = capture(window[1])
         context = "结算后正在返回周度总览。" if state.returning else "每局结束先返回周度总览。"
-        view = read_while_running(lambda: observe(frame, args.model, context, park_memory), stop.check)
+        view = read_while_running(lambda: observe(frame, args.model, context, park_memory,
+                                                  returning=state.returning), stop.check)
         guard()
         print(f'{view["screen"]} / {view["action"]}  {view["evidence"]}', flush=True)
         if not args.run:
@@ -218,6 +219,10 @@ def live(args, stop):
             act(command, view, window, frame, guard)
             if view["action"] == "enter_park":
                 park_memory["lobby_deadline"] = time.monotonic() + 12
+            elif view["action"] == "start_park" and command == "click":
+                park_memory["stage_deadline"] = time.monotonic() + 12
+            elif view["action"] in ("confirm_stage", "board_control"):
+                park_memory["control_deadline"] = time.monotonic() + 9
         stop.wait(1.25)
     raise Pause("达到单次运行步数上限，尚未确认领奖完成。")
 
