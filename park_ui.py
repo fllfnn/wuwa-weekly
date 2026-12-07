@@ -97,8 +97,11 @@ def park_controls(frame, memory, read_text=None, returning=False):
                 "screen": "reward_popup"}
     if matches(frame, "stage_lost", 584, 303) and matches(frame, "loss_ok", 857, 563):
         return decision("board_control", 889, 580, "阶段收益目标未完成，确认并查看本局游历值")
-    if matches(frame, "won", 655, 305) and matches(frame, "new_stage", 832, 565):
-        return decision("board_control", 889, 580, "本阶段收益目标已完成，进入新阶段")
+    if matches(frame, "won", 655, 305):
+        if matches(frame, "new_stage", 832, 565):
+            return decision("board_control", 889, 580, "本阶段收益目标已完成，进入新阶段")
+        if matches(frame, "loss_ok", 857, 563):
+            return decision("board_control", 889, 580, "本阶段收益目标已完成，确认结算")
     if matches(frame, "shop", 249, 82) and matches(frame, "close_shop", 1148, 84):
         return decision("board_control", 1175, 98, "关闭乐园商店，继续本阶段")
     if (matches(frame, "goal", 617, 303) and matches(frame, "goal_fields", 423, 383)

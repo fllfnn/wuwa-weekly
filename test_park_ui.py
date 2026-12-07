@@ -16,6 +16,13 @@ class ParkUITests(unittest.TestCase):
             image.paste(template(name), position)
         return image
 
+    def test_final_stage_success_has_confirm_button(self):
+        frame = self.screen([("won", (655, 305)), ("loss_ok", (857, 563))])
+        with patch("vision.ask_frame", side_effect=AssertionError("unexpected model fallback")):
+            view = observe(frame, "test", "")
+        self.assertEqual((Session().step(view), view["x"], view["y"]), ("click", 889, 580))
+        self.assertIn("目标已完成", view["evidence"])
+
     def test_read_event_choices_at_actual_row_positions(self):
         event = self.screen([("event", (808, 174))])
         rows = [("获得随机1只金色稀有度的乐园声骸", 769, 286),
