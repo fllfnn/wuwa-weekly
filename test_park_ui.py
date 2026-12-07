@@ -23,6 +23,14 @@ class ParkUITests(unittest.TestCase):
         self.assertEqual((Session().step(view), view["x"], view["y"]), ("click", 889, 580))
         self.assertIn("目标已完成", view["evidence"])
 
+    def test_success_summary_returns_to_weekly_from_fresh_session(self):
+        frame = self.screen([("result_success", (811, 214)), ("result_home", (908, 717))])
+        session = Session()
+        with patch("vision.ask_frame", side_effect=AssertionError("unexpected model fallback")):
+            view = observe(frame, "test", "")
+        self.assertEqual((view["action"], session.step(view)), ("back_to_weekly", "click"))
+        self.assertTrue(session.returning)
+
     def test_read_event_choices_at_actual_row_positions(self):
         event = self.screen([("event", (808, 174))])
         rows = [("获得随机1只金色稀有度的乐园声骸", 769, 286),

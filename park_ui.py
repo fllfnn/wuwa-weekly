@@ -88,8 +88,9 @@ def park_controls(frame, memory, read_text=None, returning=False):
             return decision("back_to_weekly", 1353, 44, "从狂想大厅返回周度游历")
         return {**decision("start_park", 1294, 839, "开始本周游园"), "lobby_verified": True}
     # The additional endless-mode explanation moves the score table upward.
-    if matches(frame, "result_home", 908, 717) and any(
-            matches(frame, "result_rows", 601, y) for y in (420, 385)):
+    if matches(frame, "result_home", 908, 717) and (
+            matches(frame, "result_success", 811, 214) or
+            any(matches(frame, "result_rows", 601, y) for y in (420, 385))):
         return {**decision("back_to_weekly", 954, 733, "整局已结算，点击返回主页"),
                 "screen": "result", "result_verified": True}
     if matches(frame, "obtained", 684, 232) and matches(frame, "dismiss", 655, 791):
